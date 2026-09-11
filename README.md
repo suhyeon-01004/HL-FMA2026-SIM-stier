@@ -1,9 +1,9 @@
 # HL-FMA2026-sim-stier
 
 HL Mando Future Mobility Award 2026 시뮬레이션 부문을 위한 ROS 2 Jazzy 자율주행 SW 설계.
-카메라 인지 없이 대회 API의 Ego·객체·신호 정보를 사용한다. Planner는 정적 지도·dynamic status·ego status로 계획하며 Controller는 local path·ego status·speed limit만 구독한다.
+카메라 인지 없이 대회 API의 Ego·객체·신호 정보를 사용한다. Planner는 정적 지도·dynamic status·ego status로 계획하고, Autoware MPC의 raw 속도 명령은 별도 Speed Filter가 현재 HD map cap으로 제한한다.
 
-> C++17 HDMap 코어·Python binding, 주행 custom msg 7종·시각화 전용 msg 2종, TF 노드, HDMap Dynamic Tracker 1차 버전, Visualizer, RViz 설정·launch·run.sh를 구현했다. SimBridge·개발용 정적 지도·객체 오프셋 매핑도 통합했다. Planner·Annotator·Control과 Tracker의 완전한 신호 상태기는 미구현이다. 현재 실행 범위는 SimBridge + TF + Tracker + Visualizer + RViz이며 수신 토픽 없이 주행 데이터를 생성하지 않는다.
+> C++17 HDMap 코어·Python binding, 주행 custom msg, TF, HDMap Dynamic Tracker, Planner, Speed Filter, Autoware MPC adapter, SimBridge, Visualizer와 RViz 구성을 통합했다.
 > [VTD 종합 검토·심 계약·검증 과제](docs/04-vtd-design-review.md)를 함께 읽는다. 배포 확인값, 설계 기본값, 실측 미확인을 구분한다.
 > [시각화 Data Pipeline](docs/DataPipeline.md)은 원시 데이터부터 마커까지의 변환·추정·표시 계약이다. `/objects`의 XY 중심·객체별 min Z 변환은 Bridge가 수행하며 ID별 측정 오프셋은 `config/object_offsets.yaml`에 있으며 미등록 ID·크기 변경 패킷은 거부한다.
 
@@ -29,7 +29,7 @@ HL Mando Future Mobility Award 2026 시뮬레이션 부문을 위한 ROS 2 Jazzy
 - `/clock` 없이 `use_sim_time=false`를 사용한다.
 - Bridge는 같은 API 패킷에서 나온 토픽들에 동일한 `Header.stamp`를 넣는다. 이 값은 수신 시각이다.
 - Tracker의 `/ego_status`와 `/dynamic_status`는 입력 Header 시각을 계승한다.
-- Planner·Annotator는 필요한 두 입력의 Header 시각을 맞춰 사용한다. Path와 TF도 원본 시각을 계승한다.
+- Planner·Speed Filter는 필요한 입력의 Header 시각을 맞춰 사용한다. Path와 TF도 원본 시각을 계승한다.
 - 여러 입력을 사용하는 알고리즘의 기준 시각은 Ego 입력 Header다. 제어 명령 Header는 명령 생성 시각이다.
 - `/speed_limit`은 Float32 하나라 Header가 없다. 따라서 값만 알 수 있고 어느 시각의 계산 결과인지는 알 수 없다.
 - 별도 sequence/session/reset ID, valid 플래그, map_version 메시지 필드는 지금 넣지 않는다.
@@ -57,8 +57,8 @@ src/
 ├── sim_bridge/                  # 참가자 TCP API 중계
 ├── hdmap_dynamic_tracker/       # ego 속도, CV-KF 예측, 점유·신호 cell cap 갱신
 ├── path_planner/                # checkpoint routing, lanelet centerline RDDF 절단
-├── speed_annotator/             # 계획: 현재 ego cell cap 발행
-├── control/                     # 계획: 별도 담당 MPC, 제한·watchdog
+├── speed_filter/                # 현재 ego cell cap을 raw 제어 속도에 적용
+├── control/                     # Autoware.AI MPC와 ROS 2 계약 어댑터
 ├── tf_broadcasting/             # 모든 TF 발행 전담
 └── visualization/               # 독립적인 raw/debug 표시
 ```
@@ -229,18 +229,20 @@ flowchart TD
     TL --> TRACK
     TRACK --> DSTAT["/dynamic_status<br/>interfaces/DynamicStatus"]
     TRACK --> ESTAT["/ego_status<br/>interfaces/EgoStatus"]
-    DSTAT --> SPD((Speed Annotator))
+    DSTAT --> SPD((Speed Filter))
+    POSE --> SPD
     ESTAT --> LOC
-    ESTAT --> SPD
     ESTAT --> CTRL((Control))
+    ESTAT --> BRIDGE
     LOC --> PATH["/local_path<br/>nav_msgs/Path"]
     LOC --> TREE["/search_tree<br/>interfaces/SearchTree"]
     LOC --> GLOBAL["/global_path<br/>std_msgs/Int64MultiArray"]
-    SPD --> CAP["/speed_limit<br/>std_msgs/Float32"]
     PATH --> CTRL
-    CAP --> CTRL
     CTRL --> CMD["/ctrl_cmd<br/>interfaces/ControlCommand"]
-    CMD --> BRIDGE
+    CMD --> SPD
+    SPD --> FCMD["/ctrl_cmd/filterd<br/>interfaces/ControlCommand"]
+    SPD --> CAP["/speed_limit<br/>진단용 Float32"]
+    FCMD --> BRIDGE
 ```
 
 ### Nodes
@@ -267,11 +269,11 @@ flowchart TD
 - 상세 구현·실행법·현재 안전 한계는 [Tracker README](src/hdmap_dynamic_tracker/README.md)를 따른다.
 - 객체 reference point를 box 중심으로 바꾸는 작업은 [별도 조사](docs/05-object-reference-resolution.md)를 따른다. 실행 비교는 지도 제작 단계에서 함께 한다.
 
-#### Speed Annotator 및 Control 입력
+#### Speed Filter 및 Control 입력
 
-Annotator는 EgoStatus의 x/y/z로 현재 cell을 찾고 DynamicStatus의 해당 speed cap을 `/speed_limit`으로 발행한다. ego cell ID를 메시지에 따로 넣지 않으며 Path를 구독하지 않는다. 현재 cell을 찾지 못하면 cap=0으로 처리한다.
+Speed Filter는 EgoPose의 footprint로 현재 cell을 찾고 DynamicStatus의 해당 speed cap을 선택한다. `/ctrl_cmd`를 받아 `filtered.speed=min(raw.speed, speed_cap)`을 적용한 `/ctrl_cmd/filterd`를 발행한다. 현재 cell이나 최신 cap을 얻지 못하면 cap=0으로 처리한다.
 
-Control은 `/ego_status`, `/local_path`, `/speed_limit`만 구독한다. 위치·자세·속도는 EgoStatus에서 받고 전체 DynamicStatus나 raw 객체/신호는 구독하지 않는다. `/speed_info`는 만들지 않는다.
+Control은 `/ego_status`와 `/local_path`로 Autoware MPC 조향과 raw 목표 속도를 만든다. `/speed_limit`와 DynamicStatus는 구독하지 않는다. Sim Bridge는 filtered speed와 `/ego_status`의 현재 속도를 VTD 가속도 명령으로 변환한다.
 
 #### 신호 선택과 상태기
 
@@ -333,7 +335,7 @@ yellow 판단은 최초 전환에 latch한다. API ID 교체는 이전 controlle
 
 #### 선형 Speed Cap 및 Control
 
-Tracker가 정지선 상류 cell에 거리 기준 선형 감소장을 기록한다. Annotator는 현재 cell만 읽으며 Path를 구독하지 않는다.
+Tracker가 정지선 상류 cell에 거리 기준 선형 감소장을 기록한다. Speed Filter는 현재 footprint cell만 읽으며 Path를 구독하지 않는다.
 
 최종 cell speed cap은 정적 차선 제한과 모든 동적 제한의 최솟값인 유한 비음수 m/s다. 정적 제한이 없으면 명시적 설정이 필요하며, 미설정 구간은 cap=0으로 처리한다. 차량 치수·모델값은 [vehicle.yaml](config/vehicle.yaml), 미보정 제동값과 표시 설정은 [runtime.yaml](config/runtime.yaml)에 분리한다. YAML은 설계 schema이며 아직 ROS parameter 파일이 아니다.
 
@@ -347,14 +349,9 @@ d_start        = stop_margin + d_profile
 speed_cap(d)   = v_entry × clamp((d - stop_margin) / d_profile, 0, 1)
 ```
 
-`d`는 Cell의 정지선 쪽 edge에서 아이오닉 6 앞범퍼까지의 경로상 여유 거리다. `v_entry`는 모든 신호 접근로의 정적 제한, Controller 허용 초과속도, 속도 추정 오차를 덮도록 검증한 `maximum_approach_speed_mps`로 고정하고 매 frame 현재 속도로 감속장을 축소하지 않는다. 더 높은 정적 cap이 지도에 있으면 Tracker는 시작을 거부한다. 현재 임시값 8.2m/s는 지도 cap 8.0m/s와 설계상 overspeed tolerance 0.2m/s만 합한 값이며, 추정 오차 여유는 VTD 보정 후 추가해야 한다. 실측표의 거리는 명령 시점이 아니라 **실제 감속이 시작된 위치부터 완전히 멈춘 위치까지**이며, 송신·구동 지연은 별도의 latency budget으로 더한다. 표 사이 속도는 다음 상위 bin을 사용하고 최고 bin 밖은 외삽하지 않는다. `calibration_verified=true`인데 접근속도를 표가 덮지 못하면 Tracker는 시작에 실패한다.
+`d`는 Cell의 정지선 쪽 edge에서 아이오닉 6 앞범퍼까지의 경로상 여유 거리다. `v_entry`는 모든 신호 접근로의 정적 제한과 속도 추정 오차를 덮도록 검증한다. 실측표의 거리는 명령 시점이 아니라 **실제 감속이 시작된 위치부터 완전히 멈춘 위치까지**이며, 송신·구동 지연은 별도의 latency budget으로 더한다. 표 사이 속도는 다음 상위 bin을 사용하고 최고 bin 밖은 외삽하지 않는다.
 
-factor>=1이며 1이 가장 늦고 적극적인 감속이다. **물리 제동거리 `v²/(2a)` 또는 실측 `B`를 그대로 선형 `v(d)` 구간으로 사용하면 초입 요구 감속이 `2a`가 되므로 불가능하다.** 그래서 이론 선형거리는 `v²/a`, 실측 선형거리는 `2B` 이상으로 잡는다. 지연거리도 profile에 포함해 적용 시작점부터 stop margin까지 하나의 직선으로 감소시킨다. 0에 점근하는 선형장은 stop-margin 영역 cap=0과 저속 HOLD로 마무리한다. 실제 feasibility는 1m Cell 이산화, 통신·제어 지연, 경사, Controller 추종오차까지 VTD에서 시험한다.
-Controller는 `v_actual > v_cap + overspeed_tolerance`이면 설정한 최대 음의 targetAccel로 override한다. 페달 답력 명령이 아니다. MPC 제동과 override를 구분해 기록하고 작은 초과로 가속/최대제동이 교대하지 않도록 hysteresis를 검증한다. 가속도 0은 정지 명령이 아니다.
-
-#### Control 최대제동 override 계약
-
-위 초과속도 조건에서는 MPC 가속 명령보다 최대제동 요청을 우선한다. 전송값은 config의 검증된 음수 `speed.emergency_target_acceleration_mps2`다. 해제는 `v_actual <= v_cap + overspeed_release_tolerance`일 때이며 release tolerance는 진입 tolerance보다 작게 설정한다. 명령은 최대 감속을 요구하는 것이지 `brakePedal=1.0` 또는 실제 최대제동 달성을 보장하는 것이 아니다. API에는 페달 필드가 없다. 제동 보정값 null/비음수 또는 차량 보정 미완료 상태에서는 motion enable을 금지한다. 신호 제약 cap=0에서 정지 유지를 위한 HOLD도 필요하다.
+factor>=1이며 1이 가장 늦고 적극적인 감속이다. **물리 제동거리 `v²/(2a)` 또는 실측 `B`를 그대로 선형 `v(d)` 구간으로 사용하면 초입 요구 감속이 `2a`가 되므로 불가능하다.** 그래서 이론 선형거리는 `v²/a`, 실측 선형거리는 `2B` 이상으로 잡는다. Speed Filter는 이 cap과 raw MPC speed 중 작은 값을 고르고, Sim Bridge의 차량 인터페이스가 속도 오차를 VTD 가속도로 바꾼다. 실제 feasibility는 1m Cell 이산화, 통신·제어 지연과 경사를 포함해 VTD에서 시험한다.
 
 제동 보정은 실제 차량이 아니라 VTD Operation의 동일 Ego 모델에서 수행한다. 여러 초기 속도로 직선 주행한 뒤 설정 범위 안의 음의 targetAccel을 단계적으로 시험하고 명령 송신→감속 시작 지연, 실제 속도 감소율, 정지까지 이동 거리, 정지 유지 여부를 기록한다. 더 강한 요청에도 감속이 늘지 않는 포화와 정상 동작 범위를 확인해 emergency target을 선택하고, 측정 제동거리 표와 보수적인 design deceleration/latency budget을 config에 기록한다. 마지막으로 cap 초과 override와 선형 감속장에서 앞범퍼의 정지선 미침범을 재검증한다. 수신 시각만 있으므로 real-time 조건과 네트워크 지연을 함께 기록하고 현재 API 속도 추정 오차도 고려한다. 이번 Cell 코어 작업에서 이 실험은 수행하지 않았다.
 
@@ -472,13 +469,14 @@ Python은 hdmap_init에서 연결한 previous를 조회한다. setPrevious는 Py
 | `/ego_pose` | `interfaces/msg/EgoPose` | `map` | Bridge → Tracker, TF | Header, XYZ, heading/pitch/roll |
 | `/objects` | `interfaces/msg/Objects` | `map` | Bridge → Tracker | Header, length, 고정 길이 id/x/y/z/heading/speed/size_x/size_y/size_z 배열(각 30개) |
 | `/traffic_light` | `interfaces/msg/TrafficLight` | 해당 없음; frame_id 빈 문자열 | Bridge → Tracker | Header, raw controller ID/state 하나 |
-| `/dynamic_status` | `interfaces/msg/DynamicStatus` | `map` | Tracker → Annotator, Visualizer | Header, 모든 cell 상태; Ego 없음 |
-| `/ego_status` | `interfaces/msg/EgoStatus` | `map` | Tracker → Planner/Annotator/Control, Visualizer | Header, x/y/z/heading/pitch/roll/speed |
+| `/dynamic_status` | `interfaces/msg/DynamicStatus` | `map` | Tracker → Speed Filter, Visualizer | Header, 모든 cell 상태; Ego 없음 |
+| `/ego_status` | `interfaces/msg/EgoStatus` | `map` | Tracker → Planner/Control/Bridge, Visualizer | Header, x/y/z/heading/pitch/roll/speed |
 | `/local_path` | `nav_msgs/msg/Path` | `base_link`; 각 pose도 동일 | Planner → Control, RViz Path | snapshot stamp t0, rear-axle poses |
 | `/search_tree` | `interfaces/msg/SearchTree` | `base_link`; snapshot t0 | Planner → Visualizer | 선택된 RDDF를 나타내는 단일 체인; x/y(m), yaw(rad), parent_index |
 | `/global_path` | `std_msgs/msg/Int64MultiArray` | `map`의 ID 참조; Header 없음 | Planner → Visualizer | shortestPathVia 결과 lanelet ID 순서; 빈 리스트=유효 경로 없음 |
-| `/speed_limit` | `std_msgs/msg/Float32` | 해당 없음; 스칼라, Header 없음 | Annotator → Control | 현재 cell의 cap m/s |
-| `/ctrl_cmd` | `interfaces/msg/ControlCommand` | `base_link` 차량 기준; fixed frame 아님 | Control → Bridge | 생성 Header, steering, target_accel, turn_signal |
+| `/speed_limit` | `std_msgs/msg/Float32` | 해당 없음; 스칼라, Header 없음 | Speed Filter → Visualizer | 현재 적용 cap 진단값 m/s |
+| `/ctrl_cmd` | `interfaces/msg/ControlCommand` | `base_link` 차량 기준; fixed frame 아님 | Control → Speed Filter | 생성 Header, steering, speed, target_accel, turn_signal |
+| `/ctrl_cmd/filterd` | `interfaces/msg/ControlCommand` | `base_link` 차량 기준; fixed frame 아님 | Speed Filter → Bridge | speed가 현재 cap 이하인 실제 전송 명령 |
 
 ### Custom 메시지 파일
 
@@ -489,7 +487,7 @@ Python은 hdmap_init에서 연결한 previous를 조회한다. setPrevious는 Py
 - [TrafficLight.msg](src/interfaces/msg/TrafficLight.msg): Header + id/state. id는 API가 선택한 controller ID다.
 - [DynamicStatus.msg](src/interfaces/msg/DynamicStatus.msg): Header + speed_cap_mps[]/occupancy_probability[].
 - [EgoStatus.msg](src/interfaces/msg/EgoStatus.msg): Header + x/y/z/heading/pitch/roll/speed.
-- [ControlCommand.msg](src/interfaces/msg/ControlCommand.msg): Header + steering/target_accel/turn_signal.
+- [ControlCommand.msg](src/interfaces/msg/ControlCommand.msg): Header + steering/speed/target_accel/turn_signal.
 
 `Objects.length`는 객체 길이가 아니라 채워진 배열 원소 수(0~30)다. 각 배열은 항상 30개 슬롯이며 같은 인덱스가 같은 객체를 나타낸다. 소비자는 [0, length)만 읽고 Bridge는 나머지 슬롯을 0으로 채운다. id는 uint32, 나머지 객체 필드는 float32다. size_x/size_y/size_z는 원본 API의 length/width/height에 대응하는 전체 길이/폭/높이(m)다. x/y는 Bridge가 검증된 오프셋을 적용한 map 기준 XY 박스 중심(m)이며 z는 Bridge가 계산한 해당 객체 박스의 최저 Z다. heading은 자세(rad), speed는 XY 속력(m/s)이므로 heading을 속도 방향으로 단정하지 않는다.Tracker와 Visualizer가 중심 오프셋을 다시 적용하지 않도록 [Data Pipeline](docs/DataPipeline.md)을 따른다.
 
@@ -606,7 +604,7 @@ Ubuntu 24.04와 ROS 2 Jazzy apt 저장소가 설정된 환경을 전제로 한�
 
 빌드 전에 **동일 사용자 소유의 인식 가능한 ROS 프로세스**를 SIGINT → SIGTERM → SIGKILL 순서로 정리한다. `/opt/ros/jazzy/lib/`, Jazzy `ros2` CLI, 이 checkout의 `install/` 실행 경로를 확인한다. 임의의 Python 프로세스·VTD·IDE·호출 셸은 종료하지 않는다. 다른 ROS 프로젝트도 종료될 수 있으므로 배포 전용 계정에서 사용한다. 사용자 정의 wrapper나 다른 설치 경로까지 모든 ROS 프로세스를 발견한다고 보장하지 않는다.
 
-HDMap C++/Python 코어를 먼저 CMake로 설치하고 그 prefix를 사용해 `interfaces`, `sim_bridge`, `tf_broadcasting`, `hdmap_dynamic_tracker`, `visualization`을 `colcon build --cmake-clean-cache`로 빌드한다. 이후 TF + Tracker + Visualizer + 설정된 RViz를 ROS launch로 실행한다. 하나가 종료되거나 Ctrl+C를 누르면 나머지도 함께 종료한다. 아직 없는 Planner/Annotator/Control은 자동 실행하지 않는다. Bridge는 VTD_HOST(기본 127.0.0.1), VTD_PORT(기본 9910)에 연결하며 VTD 프로세스 자체를 실행하지 않는다.
+HDMap C++/Python 코어를 먼저 CMake로 설치하고 그 prefix를 사용해 ROS 패키지를 `colcon build --cmake-clean-cache`로 빌드한다. 통합 실행에는 Planner, Speed Filter, Control, Visualizer와 RViz가 포함된다. Bridge는 VTD_HOST(기본 127.0.0.1), VTD_PORT(기본 9910)에 연결하며 VTD 프로세스 자체를 실행하지 않는다.
 
 ```bash
 export HDMAP_PATH=/absolute/path/to/hdmap.bin

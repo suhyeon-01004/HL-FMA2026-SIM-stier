@@ -104,60 +104,6 @@ void testCurveAndMpcDirection() {
     assert(curve.valid);
     assert(curve.curvature.at(3) > 0.0);
 
-    control::MpcConfig config;
-    config.maximum_iterations = 1000;
-    control::LateralMpc mpc(config);
-    const auto result = mpc.solve(-1.0, 0.0, 5.0,
-                                  std::vector<double>(20, 0.0), 0.0, nullptr);
-    assert(result.success);
-    assert(result.steering_rad > 0.0);
-    assert(std::abs(result.steering_rad) <=
-           config.maximum_steering_rate_radps * config.dt_seconds + 1e-8);
-    assert(!mpc.solve(std::numeric_limits<double>::quiet_NaN(), 0.0, 5.0,
-                      std::vector<double>(20, 0.0), 0.0, nullptr).success);
-}
-
-void testSpeedPolicyAndLongitudinalUnits() {
-    const auto normal = control::limitTargetSpeed({}, 20.0, 10.0, 0.0,
-                                                  50.0, 20.0);
-    assert(normal.valid);
-    assert(std::abs(normal.target_speed_mps - 9.5) < 1e-9);
-    const auto short_path = control::limitTargetSpeed({}, 20.0, 10.0, 0.0,
-                                                      5.0, 20.0);
-    assert(short_path.valid && short_path.short_path_limited);
-    assert(short_path.target_speed_mps > 0.0);
-    assert(short_path.target_speed_mps < normal.target_speed_mps);
-
-    const auto beyond_preview = control::limitTargetSpeed({}, 15.0, 30.0, 0.0, 20.0, 15.0);
-    assert(beyond_preview.valid && beyond_preview.short_path_limited);
-    assert(beyond_preview.target_speed_mps <= std::sqrt(2.0 * 2.0 * 18.0));
-    assert(control::limitTargetSpeed({}, 15.0, 30.0, 0.0, 2.0, 1.0).target_speed_mps == 0.0);
-
-    control::LongitudinalController longitudinal({});
-    const double acceleration = longitudinal.update(10.0, 5.0, 0.05);
-    assert(acceleration > 0.0 && acceleration <= 2.0);
-    longitudinal.reset();
-    const double braking = longitudinal.update(0.0, 5.0, 0.05);
-    assert(braking <= 0.0 && braking >= -3.0);
-    double sustained = braking;
-    for (int i = 0; i < 30; ++i) sustained = longitudinal.update(0.0, 5.0, 0.05);
-    assert(sustained == -3.0);
-
-    // Overspeed and fault branches can replace the PI result with full braking.
-    // Releasing that override, including after reset, starts from the emitted value.
-    for (int i = 0; i < 40; ++i) longitudinal.update(10.0, 5.0, 0.05);
-    longitudinal.setAppliedAcceleration(-3.0);
-    assert(std::abs(longitudinal.update(10.0, 5.0, 0.05) - (-2.85)) < 1e-9);
-    longitudinal.setAppliedAcceleration(-3.0);
-    longitudinal.reset();
-    double previous = -3.0;
-    for (int i = 0; i < 30; ++i) {
-        const double released = longitudinal.update(10.0, 5.0, 0.05);
-        assert(released - previous <= 0.150000001);
-        longitudinal.setAppliedAcceleration(released);
-        previous = released;
-    }
-    assert(previous > 0.0);
 }
 
 void testAutowareMpcIoniq6RightTurn() {
@@ -183,7 +129,6 @@ int main() {
     testTemporalCurvatureSampling();
     testCapturePoseCompensationAndYawWrap();
     testCurveAndMpcDirection();
-    testSpeedPolicyAndLongitudinalUnits();
     testAutowareMpcIoniq6RightTurn();
     std::cout << "control_core_test: all checks passed\n";
     return 0;

@@ -83,7 +83,7 @@ class Visualizer(Node):
             (DynamicStatus, "/dynamic_status", self.dynamic_status),
             (Int64MultiArray, "/global_path", self.global_path),
             (Float32, "/speed_limit", self.speed_limit),
-            (ControlCommand, "/ctrl_cmd", self.command),
+            (ControlCommand, "/ctrl_cmd/filterd", self.command),
             (SearchTree, "/search_tree", self.search_tree),
         ]
         self.subscriptions_kept = [self.create_subscription(kind, topic, self.observer(topic, callback), self.qos)
@@ -392,7 +392,8 @@ class Visualizer(Node):
 
     def command(self, message):
         self.hud_groups["control"] = [
-            f"control/requested/0: steer={message.steering!r} accel={message.target_accel!r} turn={message.turn_signal}"]
+            f"control/requested/0: steer={message.steering!r} speed={message.speed!r} "
+            f"accel_ff={message.target_accel!r} turn={message.turn_signal}"]
 
     def static_markers(self, header):
         roads, cells = [], {}

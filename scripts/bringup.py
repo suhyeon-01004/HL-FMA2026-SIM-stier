@@ -9,7 +9,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = ('visualization', 'path_planner', 'speed_annotator', 'control')
+PACKAGES = ('visualization', 'path_planner', 'speed_filter', 'control')
 
 
 def launch_commands():

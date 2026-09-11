@@ -1,7 +1,8 @@
 # Sim Bridge (Python)
 
 VTD 참가자 TCP 연결을 `/ego_pose`, `/objects`, `/traffic_light`로 발행하고
-`/ctrl_cmd`를 `<ffB>`로 송신한다. TF와 `/clock`은 발행하지 않는다.
+`/ctrl_cmd/filterd`를 VTD `<steering, acceleration, turn>` 패킷으로 송신한다.
+TF와 `/clock`은 발행하지 않는다.
 
 프로젝트 루트에서 전체 bringup:
 
@@ -58,7 +59,9 @@ python3 config/tools/measure_object_offsets.py --observe --seconds 30 \
 현재 설정은 `allow_motion=false`, 제동 보정값 `null`이므로 **수신 전용**이다.
 주행 허용에는 `allow_motion=true`, `calibration_verified=true`, 검증된 음수
 `speed.emergency_target_acceleration_mps2`가 모두 필요하다. 가속도 0을 정지
-명령으로 대신하지 않는다. 제한값·조향 비율 보정은 Controller 책임이다.
+명령으로 대신하지 않는다. Bridge는 `/ego_status`의 현재 속도와 filtered command의
+`speed`를 비교해 `target_accel + tracking_kp * (target_speed - measured_speed)`를
+계산하고 설정된 가감속 범위로 제한한다. HD map cap 적용은 Speed Filter 책임이다.
 
 - 같은 완성 패킷의 세 토픽은 동일한 ROS 수신 stamp를 사용한다.
   QoS는 BEST_EFFORT / VOLATILE / KEEP_LAST(1)이다.

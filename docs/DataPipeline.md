@@ -1,6 +1,6 @@
 # Data Pipeline — 원시 데이터부터 RViz까지
 
-현재 정한 데이터 경로와 그 사이에 개입하는 연산만 표시한다. 사각형은 데이터·토픽·마커, 원은 연산, 원통은 파일·정적 맵이다. Bridge·TF·HDMap Dynamic Tracker 1차 버전·Visualizer·Python query marker adapter는 구현했다. Planner·Annotator·Control과 Tracker의 전체 신호 접근 상태기는 아직 구현할 계약이다. 실행과 현재 표시 제약은 README Bringup 및 [Tracker README](../src/hdmap_dynamic_tracker/README.md)를 따른다.
+현재 정한 데이터 경로와 그 사이에 개입하는 연산만 표시한다. 사각형은 데이터·토픽·마커, 원은 연산, 원통은 파일·정적 맵이다. Bridge·TF·HDMap Dynamic Tracker·Planner·Speed Filter·Control·Visualizer를 구현했다. 실행과 현재 표시 제약은 README Bringup 및 [Tracker README](../src/hdmap_dynamic_tracker/README.md)를 따른다.
 
 RViz Fixed Frame은 `map`이다. 메시지의 좌표 frame과 RViz Fixed Frame은 다르다. Planner는 `map`에서 경로·탐색 트리를 계산한 뒤 발행 직전에 입력 snapshot 시각의 TF로 `base_link`에 변환하고 RViz가 해당 시각의 TF로 `map`에 표시한다. 탐색 트리와 Ego 차체 박스도 `base_link` 기준이며 TF로 표시한다. 나머지 공간 관측과 지도 마커는 `map` 기준이다. `/objects`는 **XY 박스 중심 + 객체별 min Z**, Ego는 **후륜축 기준점**이다. 마커 출력은 `visualization_msgs/msg/MarkerArray`다.
 
@@ -99,7 +99,7 @@ flowchart TD
     RULES --> BUILD
     BUILD --> BIN[("hdmap.bin<br/>Lanelet·Cell polygon·TrafficLight")]
     BIN --> PRODUCER(("각 생산자 hdmap_init<br/>독립 Lanelet map·Cell·R-tree·registry 구성"))
-    PRODUCER --> COMPUTE["Tracker·Planner·Annotator의 계산 입력"]
+    PRODUCER --> COMPUTE["Tracker·Planner·Speed Filter의 계산 입력"]
     BIN --> VIS(("Visualizer hdmap_init<br/>자기 프로세스의 독립 맵 구성"))
     VIS --> LINES(("Visualizer<br/>경계·중심선·진행 방향 추출<br/>선종류를 실선/점선 스타일로 변환"))
     LINES --> LM["/visualization/map<br/>map/local_reference/*<br/>LINE_LIST·LINE_STRIP·ARROW"]
@@ -180,15 +180,15 @@ flowchart TD
     DS --> COLOR(("Visualizer<br/>자기 Cell geometry 조회·cap 색상 매핑"))
     VMAP[("Visualizer 자신의 Cell map")] --> COLOR
     COLOR --> CM["/visualization/cell_cap<br/>speed/local_reference/cell_cap<br/>LINE_LIST·TEXT_VIEW_FACING"]
-    DS --> ANNO(("Speed Annotator<br/>Ego가 속한 Cell의 cap 선택"))
+    DS --> ANNO(("Speed Filter<br/>Ego footprint Cell의 cap 선택"))
     EGO --> ANNO
-    AMAP[("Annotator 자신의 Cell map")] --> ANNO
+    AMAP[("Speed Filter 자신의 Cell map")] --> ANNO
     ANNO --> LIMIT["/speed_limit<br/>Float32·m/s·Header 없음"]
     LIMIT --> TEXT(("Visualizer<br/>현재 제한속도 텍스트"))
     TEXT --> LM["/visualization/speed_limit<br/>speed/current_limit: TEXT_VIEW_FACING"]
 ```
 
-Annotator는 Path를 읽지 않는다. cap은 적용 제한의 최솟값이며 원인별 기여는 메시지에 없다. `/speed_limit`에는 source stamp와 Cell ID가 없다.
+Speed Filter는 Path를 읽지 않는다. cap은 적용 제한의 최솟값이며 원인별 기여는 메시지에 없다. `/speed_limit`는 시각화용 진단 출력이고, 실제 적용은 `/ctrl_cmd/filterd`의 speed에서 이뤄진다.
 
 ## 9. checkpoint → 글로벌 경로 강조·로컬 Path 표시
 
@@ -248,21 +248,23 @@ flowchart TD
 flowchart TD
     EGO["/ego_status"] --> MPC(("Control MPC<br/>차량 모델·목표 경로로 제어 계산"))
     PATH["/local_path<br/>base_link·t0"] --> MPC
-    MPC --> LIMITER(("Control<br/>speed cap·과속 제동 override·HOLD 적용"))
-    LIMIT["/speed_limit"] --> LIMITER
-    CONFIG[("제어·차량·제동 config")] --> MPC
-    CONFIG --> LIMITER
-    LIMITER --> CMD["/ctrl_cmd<br/>steering·target_accel·turn_signal<br/>명령 생성 시각"]
-    CMD --> TEXT(("Visualizer<br/>최종 요청값 텍스트"))
+    CONFIG[("Autoware MPC·IONIQ 6 config")] --> MPC
+    MPC --> CMD["/ctrl_cmd<br/>steering·speed·target_accel·turn_signal"]
+    CMD --> FILTER(("Speed Filter<br/>filtered.speed=min(raw.speed, cap)"))
+    DYNAMIC["/dynamic_status.speed_cap_mps"] --> FILTER
+    POSE["/ego_pose"] --> FILTER
+    FILTER --> FCMD["/ctrl_cmd/filterd"]
+    FCMD --> TEXT(("Visualizer<br/>최종 요청값 텍스트"))
     TEXT --> MARKERS["/visualization/control<br/>control/requested: TEXT_VIEW_FACING"]
-    CMD --> BRIDGE(("Bridge<br/>little-endian ffB 9 bytes로 직렬화·송신"))
+    EGO --> BRIDGE
+    FCMD --> BRIDGE(("Bridge<br/>속도 오차를 가속도로 변환<br/>little-endian ffB 송신"))
     BRIDGE --> VTD(("VTD dynamics<br/>명령 적용·차량 상태 갱신"))
     VTD --> FEEDBACK["다음 Ego 패킷<br/>1절과 3절의 관측 경로"]
 ```
 
-Control은 `/ego_status`, `/local_path`, `/speed_limit`만 구독한다. 발행된 로컬 경로를 입력으로 사용하며 TF 구독·변환은 하지 않는다.
+Control은 `/ego_status`, `/local_path`만 구독한다. 속도 cap과 종방향 feedback은 각각 Speed Filter와 Sim Bridge 경계에서 처리한다.
 
-마커는 요청한 바퀴각·가속도이지 실제 차량 응답이 아니다. MPC 원안·override 이유·송신 완료 여부는 `/ctrl_cmd`에 없다.
+마커는 filtered 목표 속도·바퀴각·feed-forward 가속도이며 실제 차량 응답이 아니다. 송신 완료 여부는 제어 명령에 없다.
 
 ## 11. CellTree 조회 → 생산자 Cell 마커
 
@@ -326,7 +328,7 @@ RViz Fixed Frame은 항상 `map`이며 아래 frame은 **데이터 좌표의 기
 | `/local_path` | `base_link(t0)` | RViz가 t0의 TF로 map에 변환; Visualizer 미경유 |
 | `/traffic_light` | 없음 | 관측은 ID/state; 물리 위치는 map registry에서 조회 |
 | `/speed_limit` | 없음 | 스칼라 값을 map의 표시용 텍스트 위치에 배치 |
-| `/ctrl_cmd` | 차량 기준 `base_link` | 제어 스칼라이지 변환할 공간 점이 아님; map 위치에 텍스트 배치 |
+| `/ctrl_cmd`, `/ctrl_cmd/filterd` | 차량 기준 `base_link` | 제어 스칼라이지 변환할 공간 점이 아님; map 위치에 텍스트 배치 |
 | `/debug/node/cell_queries` | `map` | 생산자가 실제 조회한 Cell 기하 그대로 표시 |
 | `/visualization/ego`의 `ego/body` | `base_link` | 중심 offset·치수만 적용한 CUBE를 source stamp의 TF로 map에 표시 |
 | `/search_tree`, `/visualization/search_tree` | `base_link(t0)` | 노드·부모 연결·yaw 표시 후 t0의 TF로 map에 표시 |

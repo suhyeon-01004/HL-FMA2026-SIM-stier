@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
 <package format="3">
-  <name>speed_annotator</name>
+  <name>speed_filter</name>
   <version>0.1.0</version>
-  <description>Publishes the minimum speed cap under the ego footprint</description>
+  <description>Applies the current HD-map speed cap to control speed commands.</description>
   <maintainer email="ppong030206@gmail.com">stier</maintainer>
   <license>Proprietary</license>
   <buildtool_depend>ament_cmake</buildtool_depend>

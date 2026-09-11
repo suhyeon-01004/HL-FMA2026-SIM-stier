@@ -93,7 +93,7 @@ d_required  = B(v) + v × latency_budget + stop_margin
 - 황색 최초 관측에서 `앞차축-정지선 거리 >= d_required`이면 `STOP_REQUIRED`로 고정하고
   같은 제동거리 envelope의 감속 cap을 적용한다. 정지선 1 m 안에서 0.2 m/s 이하가 되면 `HOLD`다.
 - 거리가 부족하면 `COMMITTED`로 고정한다. 신호 감속 cap만 제거하고 Cell의 정적 상한은
-  그대로 유지하므로 `/speed_limit`과 Control은 해당 구간 상한 이하에서 통과 속도를 추종한다.
+  그대로 유지하므로 Speed Filter는 해당 구간 상한 이하로 raw 속도 명령을 제한한다.
   Tracker는 가속 명령을 직접 발행하지 않는다.
 - `COMMITTED` 뒤 적색으로 변해도 교차로 안에서 급정지하지 않는다. 정지선을 지난 뒤
   `CLEARING`을 거쳐 접근 상태를 초기화한다.
@@ -109,8 +109,8 @@ VTD `HyundaiIoniq6_23_Dyn`으로 속도별 감속 시작→완전 정지 거리�
 루트 `config/vehicle.yaml`과 `config/runtime.yaml`은 전체 시스템 설계/SimBridge 설정이고,
 Tracker 실행값은 ROS parameter 파일인 `src/hdmap_dynamic_tracker/config/tracker.yaml`에서 읽는다.
 Tracker의 제동 설정과 motion limits는 이 패키지의 실행 계약으로 따로 검증한다. 현재 통합 브랜치에서는
-Speed Annotator가 현재 차량 footprint의 Cell cap 최솟값을 `/speed_limit`로 발행하고,
-Control은 cruise speed와 정적/동적 상한 중 가장 낮은 속도를 추종한다.
+Speed Filter가 현재 차량 footprint의 Cell cap 최솟값을 raw `/ctrl_cmd.speed`에 적용해
+`/ctrl_cmd/filterd`를 발행한다.
 
 ## 실행
 

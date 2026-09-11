@@ -74,7 +74,7 @@ cmake --build build/hdmap_core --parallel 2
 cmake --install build/hdmap_core
 export CMAKE_PREFIX_PATH="$ROOT/install/hdmap_core${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 colcon build --base-paths src/interfaces src/sim_bridge src/tf_broadcasting \
-    src/hdmap_dynamic_tracker src/path_planner src/speed_annotator src/control src/visualization --cmake-clean-cache \
+    src/hdmap_dynamic_tracker src/path_planner src/speed_filter src/control src/visualization --cmake-clean-cache \
     --cmake-args -DCMAKE_BUILD_TYPE=Release
 source install/setup.bash
 export PYTHONPATH="$ROOT/install/hdmap_core/lib/python3.12/site-packages${PYTHONPATH:+:$PYTHONPATH}"

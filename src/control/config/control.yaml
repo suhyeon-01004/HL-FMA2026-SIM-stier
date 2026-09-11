@@ -2,7 +2,6 @@ mpc_control:
     ros__parameters:
         ego_topic: /ego_status
         path_topic: /local_path
-        speed_limit_topic: /speed_limit
         candidate_topic: /control/candidate
         command_topic: /ctrl_cmd
         status_topic: /control/status
@@ -11,23 +10,14 @@ mpc_control:
         control_period_s: 0.05
         ego_timeout_s: 0.25
         path_timeout_s: 0.7
-        speed_limit_timeout_s: 0.25
         capture_pose_tolerance_s: 0.10
         respawn_jump_m: 5.0
         maximum_height_difference_m: 2.0
         # The RDDF planner switches directly to an adjacent lane centerline.
         # A normal lane change can therefore begin about one lane width away.
         maximum_projection_distance_m: 5.0
-        configured_cruise_speed_mps: 100.0
-        speed_limit_margin_mps: 0.5
-        comfortable_deceleration_mps2: 2.0
-        path_end_buffer_m: 2.0
-        maximum_lateral_acceleration_mps2: 2.0
-        maximum_acceleration_mps2: 2.0
-        maximum_deceleration_mps2: 3.0
-        acceleration_rate_mps3: 3.0
-        overspeed_tolerance_mps: 0.2
-        overspeed_release_tolerance_mps: 0.1
+        target_speed_mps: 8.0
+        target_acceleration_mps2: 0.0
         wheelbase_m: 2.944
         maximum_steering_rad: 0.48
         maximum_steering_rate_radps: 1.0471975512
@@ -51,17 +41,3 @@ mpc_control:
         autoware_curvature_weight_high: 0.03
         autoware_first_steering_change_weight: 2.0
         autoware_qpoases_max_iterations: 500
-        horizon_steps: 20
-        lateral_error_weight: 8.0
-        heading_error_weight: 5.0
-        steering_weight: 0.25
-        steering_rate_weight: 2.0
-        terminal_multiplier: 2.0
-        solver_maximum_iterations: 400
-        solver_gradient_step: 0.001
-        solver_convergence_tolerance: 0.0001
-        solver_maximum_time_ms: 20.0
-        longitudinal_kp: 1.0
-        longitudinal_ki: 0.1
-        longitudinal_kd: 0.0
-        longitudinal_integral_limit: 3.0

@@ -81,6 +81,25 @@ def encode_control(steering, acceleration, turn_signal):
         raise ValueError('control command cannot be encoded') from exc
 
 
+def speed_command_acceleration(target_speed, measured_speed, feedforward_acceleration,
+                               proportional_gain, minimum_acceleration,
+                               maximum_acceleration):
+    values = (target_speed, measured_speed, feedforward_acceleration,
+              proportional_gain, minimum_acceleration, maximum_acceleration)
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError('non-finite speed command input')
+    if target_speed < 0 or measured_speed < 0 or proportional_gain < 0:
+        raise ValueError('speed and gain must be non-negative')
+    if minimum_acceleration >= 0 or maximum_acceleration <= 0:
+        raise ValueError('acceleration limits must straddle zero')
+    # A zero-speed Autoware command is a stop request. Positive feed-forward
+    # acceleration must never cancel that request.
+    feedforward = min(0.0, feedforward_acceleration) if target_speed == 0 else \
+        feedforward_acceleration
+    requested = feedforward + proportional_gain * (target_speed - measured_speed)
+    return min(maximum_acceleration, max(minimum_acceleration, requested))
+
+
 def fresh_command(command, now, ros_now, received_at, input_timeout, command_timeout):
     """Check both local arrival age and command creation age; never replay on reconnect."""
     if command is None or received_at is None:
@@ -127,7 +146,7 @@ def main(args=None):
     import rclpy
     import yaml
     from ament_index_python.packages import get_package_share_directory
-    from interfaces.msg import ControlCommand, EgoPose, Objects, TrafficLight
+    from interfaces.msg import ControlCommand, EgoPose, EgoStatus, Objects, TrafficLight
     from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -160,6 +179,14 @@ def main(args=None):
             for value in (self.input_timeout, self.command_timeout):
                 if not math.isfinite(value) or value <= 0:
                     raise ValueError('timeouts must be finite and positive')
+            self.speed_tracking_kp = float(runtime['speed']['tracking_kp'])
+            self.maximum_acceleration = float(
+                runtime['speed']['maximum_target_acceleration_mps2'])
+            self.minimum_acceleration = -float(
+                runtime['speed']['maximum_target_deceleration_mps2'])
+            speed_command_acceleration(
+                0.0, 0.0, 0.0, self.speed_tracking_kp,
+                self.minimum_acceleration, self.maximum_acceleration)
             brake = runtime['speed']['emergency_target_acceleration_mps2']
             self.stop_packet = None
             if brake is not None:
@@ -177,13 +204,33 @@ def main(args=None):
             self.ego_pub = self.create_publisher(EgoPose, '/ego_pose', qos)
             self.objects_pub = self.create_publisher(Objects, '/objects', qos)
             self.light_pub = self.create_publisher(TrafficLight, '/traffic_light', qos)
-            self.create_subscription(ControlCommand, '/ctrl_cmd', self.on_command, qos)
+            command_topic = self.declare_parameter(
+                'command_topic', '/ctrl_cmd/filterd').value
+            self.create_subscription(ControlCommand, command_topic, self.on_command, qos)
+            self.create_subscription(EgoStatus, '/ego_status', self.on_ego_status, qos)
             self.stream = None
             self.command = None
+            self.ego_speed = None
+            self.ego_speed_received_at = None
+            self.ego_speed_created_at = None
             self.received_at = None
             self.next_connect = 0.0
             self.next_send = 0.0
             self.create_timer(0.01, self.tick)
+
+        def on_ego_status(self, msg):
+            created_at = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            ros_now = self.get_clock().now().nanoseconds * 1e-9
+            if (msg.header.frame_id != 'map' or not math.isfinite(msg.speed)
+                    or msg.speed < 0 or created_at <= 0
+                    or not 0 <= ros_now - created_at < self.input_timeout):
+                self.ego_speed = None
+                self.ego_speed_received_at = None
+                self.ego_speed_created_at = None
+                return
+            self.ego_speed = msg.speed
+            self.ego_speed_received_at = time.monotonic()
+            self.ego_speed_created_at = created_at
 
         def on_command(self, msg):
             if self.stream is None or not self.allow_motion:
@@ -191,9 +238,20 @@ def main(args=None):
             try:
                 if msg.header.frame_id != 'base_link':
                     raise ValueError('control frame_id must be base_link')
-                packet = encode_control(msg.steering, msg.target_accel, msg.turn_signal)
+                now = time.monotonic()
+                ros_now = self.get_clock().now().nanoseconds * 1e-9
+                if (self.ego_speed is None or self.ego_speed_received_at is None
+                        or self.ego_speed_created_at is None
+                        or not 0 <= now - self.ego_speed_received_at < self.input_timeout
+                        or not 0 <= ros_now - self.ego_speed_created_at < self.input_timeout):
+                    raise ValueError('ego speed is missing or stale')
+                acceleration = speed_command_acceleration(
+                    msg.speed, self.ego_speed, msg.target_accel,
+                    self.speed_tracking_kp, self.minimum_acceleration,
+                    self.maximum_acceleration)
+                packet = encode_control(msg.steering, acceleration, msg.turn_signal)
                 created_at = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-                self.command = (packet, time.monotonic(), created_at)
+                self.command = (packet, now, created_at)
             except ValueError as exc:
                 self.command = None
                 self.get_logger().warning(str(exc))

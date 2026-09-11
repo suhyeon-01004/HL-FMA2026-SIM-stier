@@ -35,6 +35,9 @@ prediction:
     future_interval_convention: left_open_right_closed
     unknown_probability: -1.0
 speed:
+    tracking_kp: 1.0
+    maximum_target_acceleration_mps2: 2.0
+    maximum_target_deceleration_mps2: 3.0
     static_limit_fallback_mps: null
     school_zone_speed_cap_mps: 8.0
     braking_distance_factor: 1.0

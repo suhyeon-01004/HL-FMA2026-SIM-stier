@@ -146,7 +146,7 @@ Lanelet2 완성 작업은 변환 성공과 동의어가 아니다. 좌우 경계
 
 노면 색/문자는 정적 에셋에서 주행 없이 확인할 수 있는 정보다. 설치본 Runtime/Core/IG64/bin/osgconv와 ModelConverter의 osgviewer/osgconv를 발견했다. 후속 작업은 OSGB scene graph의 geometry/material/texture와 FLT 모델을 추출·정적 렌더링하고 XODR object 변환과 대조하는 것이다. 문자열 검색만으로 compressed OSGB의 표면 내용을 판독했다고 할 수 없으며, 이번 작업에서는 보호구역 텍스처의 실제 문구/경계를 아직 시각 확인하지 않았다. 색만으로 구역을 확정하지 않고 표지·문구·범위를 함께 확인한다.
 
-최신 ROS 계약에서는 Tracker가 EgoStatus를 분리 발행한다. EgoStatus는 Header와 float32 x/y/z/heading/pitch/roll/speed만 담는다. DynamicStatus는 Header와 cell 배열만 담고 Control은 이를 구독하지 않는다. Planner/Annotator는 Header 시각을 맞춰 사용하며 Control은 EgoStatus, local_path, speed_limit만 사용한다. 별도 seq/session/valid 필드와 `/speed_info`는 없다. debug 집계는 기본 활성화다. 상세 필드는 README와 msg 파일을 따른다.
+최신 ROS 계약에서는 Tracker가 EgoStatus를 분리 발행한다. EgoStatus는 Header와 float32 x/y/z/heading/pitch/roll/speed만 담는다. DynamicStatus는 Header와 cell 배열만 담고 Control은 이를 구독하지 않는다. Planner와 Speed Filter는 source Header 시각을 맞춰 사용하며 Control은 EgoStatus와 local_path로 raw `/ctrl_cmd`를 만든다. Speed Filter가 cap을 적용한 `/ctrl_cmd/filterd`를 Sim Bridge가 구독한다. 별도 seq/session/valid 필드와 `/speed_info`는 없다. 상세 필드는 README와 msg 파일을 따른다.
 
 배포 archive에서 참가자 플러그인의 C++ 원본 소스는 찾지 못했다. 확인한 것은 symbol이 남은 libHLVTD.so이며 nm/objdump와 고정 데이터 테이블을 사용한 바이너리 정적 분석이다. SDK header를 읽을 수 있다는 사실과 이 플러그인의 원본 C++를 보유했다는 것은 다르다. 현재 소켓을 연결해 API를 실시간 관측한 것도 아니다.
 
