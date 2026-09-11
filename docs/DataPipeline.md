@@ -196,24 +196,18 @@ Annotator는 Path를 읽지 않는다. cap은 적용 제한의 최솟값이며 �
 flowchart TD
     CSV[("checkpoint CSV<br/>순서·map XY")] --> MATCH(("Planner<br/>남은 checkpoint와 Ego의 lanelet 매칭"))
     EGO["/ego_status<br/>map pose·snapshot 시각 t0"] --> MATCH
-    PMAP[("Planner 자신의 Lanelet map·RoutingGraph·Cell R-tree<br/>map 좌표")] --> MATCH
+    PMAP[("Planner 자신의 Lanelet map·RoutingGraph<br/>map 좌표")] --> MATCH
     MATCH --> ROUTE(("Planner<br/>shortestPathVia"))
     ROUTE --> GLOBAL["/global_path<br/>lanelet ID 순서·Header 없음"]
     GLOBAL --> RESTORE(("Visualizer<br/>자기 맵에서 해당 lanelet의 centerline 조회<br/>각 중심선을 밝은 색·굵은 선으로 강조"))
     VMAP[("Visualizer 자신의 Lanelet map")] --> RESTORE
     RESTORE --> GM["/visualization/global_path<br/>global_path/local_reference<br/>lanelet별 독립 LINE_STRIP·map"]
-    ROUTE --> GOAL(("Planner<br/>다음 lanelet에서 map 목표 pose 선택"))
-    GOAL --> PLAN(("Planner Hybrid A*<br/>map에서 primitive·경로·탐색 트리 생성<br/>차선 비용·횡단 제한<br/>속도 cap·가감속 한계로 도착시간 적분"))
+    ROUTE --> GOAL(("Planner<br/>현재 또는 차선 변경 목표 lanelet 선택"))
+    GOAL --> PLAN(("Planner RDDF<br/>선택된 lanelet centerline 결합<br/>ego 투영·전방 구간 절단·yaw 계산"))
     EGO --> PLAN
     PMAP --> PLAN
-    PLAN --> QUERY(("Planner<br/>map footprint의 AABB·높이 범위·polygon으로 CellTree 조회"))
-    PMAP --> QUERY
-    QUERY --> CHECK(("Planner<br/>Cell ID로 cap·시간 구간 점유 조회<br/>시공간 충돌 검사 결과를 탐색에 반영"))
-    DS["/dynamic_status<br/>t0·Cell ID별 상태"] --> CHECK
-    CHECK --> PLAN
-    PLAN --> COMPLETE["완성된 경로·map pose 목록"]
-    COMPLETE --> LOCAL(("Planner 발행 직전<br/>t0의 TF 역변환으로 map → base_link<br/>경로 위치·자세 변환"))
-    TF --> LOCAL
+    PLAN --> COMPLETE["선택된 RDDF 구간·map pose 목록"]
+    COMPLETE --> LOCAL(("Planner 발행 직전<br/>t0의 ego pose로 map → base_link<br/>경로 위치·자세 변환"))
     LOCAL --> PATH["/local_path<br/>nav_msgs/Path·base_link<br/>후륜축 pose 목록·Header stamp t0"]
     PATH --> RVIZ(("RViz 기본 Path display<br/>t0의 TF로 base_link → map<br/>Fixed Frame map"))
     POSE["/ego_pose<br/>map pose·t0"] --> TFNODE(("TF Broadcasting<br/>XYZ·RPY → map에서 본 base_link pose"))
@@ -224,19 +218,18 @@ flowchart TD
 
 글로벌 경로는 ID 리스트에 든 lanelet 각각의 중심선만 강조한다. lanelet 사이 연결선을 추가하거나 중심선을 평활화하지 않는다. geometry는 Visualizer 자신의 맵에서 가져온 것이며 Planner의 실제 메모리 기하를 대신 나타내지 않는다.
 
-Planner는 **경로 생성·탐색·비용 계산·충돌 검사 모두 map에서 수행**한다. 목표·차선 기하·primitive footprint·Cell R-tree를 같은 map 좌표로 사용하며 탐색 중 로컬 변환은 하지 않는다. 완성된 경로와 발행할 탐색 트리만 마지막에 `t0`의 TF 역변환으로 `base_link`에 옮긴다. `t0`는 입력 snapshot 시각이며 계산 완료 시각이 아니다. TF는 전담 노드가 Ego XYZ·RPY로 발행한 `map → base_link`를 사용한다. Path는 위치와 자세 모두 변환하고 탐색 트리의 배열 순서·부모 인덱스·최종 노드 인덱스는 유지한다.
+Planner는 Visualizer의 녹색 전역 경로와 같은 lanelet centerline을 RDDF로 사용한다. ego를 활성 RDDF에 투영해 전방 구간을 자른 뒤 `t0`의 ego pose로 `base_link`에 옮긴다. `t0`는 입력 snapshot 시각이며 계산 완료 시각이 아니다. `/search_tree`는 후보 탐색 트리가 아니라 선택된 RDDF 점들을 잇는 단일 체인이다. 동적 점유를 이용한 충돌 회피는 이 단계에서 수행하지 않는다.
 
-Path Header와 모든 PoseStamped Header는 `frame_id=base_link`, `stamp=t0`로 통일한다. 도착 예정 시각이나 발행 시각으로 stamp를 바꾸지 않는다. RViz 기본 Path display가 Path Header의 시각으로 TF를 적용하며 Visualizer의 별도 `/visualization/local_path` 마커는 만들지 않는다. Buffer Length=1, Offset=(0,0,0)으로 원본 pose 순서를 그대로 표시한다. TF가 없으면 최신 TF로 대체하지 않는다. 빈 Path는 경로 표시를 비운다. primitive 도착시간은 Path에 없으므로 표시하지 않는다. 탐색 과정은 별도의 `/search_tree`로 표시한다.
+Path Header와 모든 PoseStamped Header는 `frame_id=base_link`, `stamp=t0`로 통일한다. RViz 기본 Path display가 Path Header의 시각으로 TF를 적용하며 Visualizer의 별도 `/visualization/local_path` 마커는 만들지 않는다. 유효 경로가 없으면 빈 Path 대신 원점 pose 하나를 정지 요청으로 발행한다.
 
-### 탐색 트리 → 부모 연결선·선택 분기
+### 선택 RDDF → 부모 연결선
 
 ```mermaid
 flowchart TD
-    PLAN(("Planner<br/>map에서 탐색 노드·부모 관계 생성")) --> RESULT["발행할 탐색 트리·map"]
-    RESULT --> LOCAL(("Planner 발행 직전<br/>t0의 TF 역변환으로 map → base_link<br/>변환된 위치·자세에서 x/y/yaw 추출<br/>부모·최종 노드 인덱스 유지"))
-    TF --> LOCAL
+    PLAN(("Planner<br/>선택된 RDDF sample을 단일 체인으로 구성")) --> RESULT["발행할 RDDF 점·map"]
+    RESULT --> LOCAL(("Planner 발행 직전<br/>t0의 ego pose로 map → base_link<br/>x/y/yaw 추출·순차 부모 인덱스 생성"))
     LOCAL --> TREE["/search_tree<br/>interfaces/msg/SearchTree<br/>base_link·snapshot stamp t0"]
-    TREE --> VIS(("Visualizer<br/>x/y를 z=0 점으로 사용<br/>parent_index로 부모-자식 연결<br/>yaw로 방향 화살표 생성<br/>final_node_index에서 부모를 따라 선택 분기 강조"))
+    TREE --> VIS(("Visualizer<br/>x/y를 z=0 점으로 사용<br/>parent_index로 순차 연결<br/>yaw로 방향 화살표 생성"))
     VIS --> MARKERS["/visualization/search_tree<br/>LINE_LIST·ARROW<br/>base_link·t0·frame_locked false"]
     MARKERS --> RVIZ(("RViz<br/>t0의 TF로 base_link → map<br/>Fixed Frame map"))
     POSE["/ego_pose·t0"] --> NODE(("TF Broadcasting<br/>Ego XYZ·RPY로 변환 생성"))
@@ -245,9 +238,9 @@ flowchart TD
     RVIZ --> SCREEN["탐색 트리 화면"]
 ```
 
-`x/y/yaw/parent_index`는 길이가 같은 배열이며 인덱스 하나가 탐색 노드 하나다. 좌표는 m, yaw는 rad다. 부모 없는 루트의 `parent_index=-1`, 나머지는 같은 메시지의 부모 노드 인덱스다. `final_node_index=-1`은 선택된 최종 노드 없음이고, 그 외에는 같은 배열의 인덱스다. 부모 연결은 순환하지 않는다. Header는 해당 탐색의 `/local_path`와 같은 `base_link`, `t0`를 사용한다.
+`x/y/yaw/parent_index`는 길이가 같은 배열이며 인덱스 하나가 RDDF sample 하나다. 좌표는 m, yaw는 rad다. 첫 점의 `parent_index=-1`, 나머지는 바로 앞 점의 인덱스이며 `final_node_index`는 마지막 점이다. Header는 `/local_path`와 같은 `base_link`, `t0`를 사용한다.
 
-연결선은 샘플 노드 사이의 직선이지 실제 primitive 곡선이 아니다. SearchTree는 변환 후 x/y/yaw만 저장하므로 z·pitch·roll은 전달하지 않는다. 표시의 z=0은 이 메시지의 2D 근사이며 경사면에서는 원래 map 탐색 기하와 일치하지 않을 수 있다. 지면에 snap해 이를 숨기지 않는다. 원본 노드와 부모 관계를 그대로 표시하고 새로운 연결을 만들지 않는다. 새 메시지로 이전 트리를 교체하며 사라진 마커는 DELETE한다. 빈 배열과 `final_node_index=-1`이면 트리 표시를 비운다. TF는 최신 값이 아니라 t0의 값을 사용한다.
+연결선은 RDDF sample 사이의 직선이다. SearchTree는 x/y/yaw만 저장하므로 z·pitch·roll은 전달하지 않는다. 새 메시지로 이전 표시를 교체하며 빈 배열과 `final_node_index=-1`이면 표시를 비운다. TF는 최신 값이 아니라 t0의 값을 사용한다.
 
 ## 10. Control → 명령 마커·VTD 입력
 

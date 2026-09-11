@@ -56,7 +56,7 @@ src/
 ├── hdmap/                       # Cell/정지선 역색인, R-tree, C++/Python API
 ├── sim_bridge/                  # 참가자 TCP API 중계
 ├── hdmap_dynamic_tracker/       # ego 속도, CV-KF 예측, 점유·신호 cell cap 갱신
-├── local_path_planner/          # 계획: checkpoint routing, 시간 고려 Hybrid A*
+├── path_planner/                # checkpoint routing, lanelet centerline RDDF 절단
 ├── speed_annotator/             # 계획: 현재 ego cell cap 발행
 ├── control/                     # 계획: 별도 담당 MPC, 제한·watchdog
 ├── tf_broadcasting/             # 모든 TF 발행 전담
@@ -229,7 +229,6 @@ flowchart TD
     TL --> TRACK
     TRACK --> DSTAT["/dynamic_status<br/>interfaces/DynamicStatus"]
     TRACK --> ESTAT["/ego_status<br/>interfaces/EgoStatus"]
-    DSTAT --> LOC((Local Path Planner))
     DSTAT --> SPD((Speed Annotator))
     ESTAT --> LOC
     ESTAT --> SPD
@@ -363,14 +362,13 @@ Controller는 `v_actual > v_cap + overspeed_tolerance`이면 설정한 최대 �
 
 - checkpoint CSV의 순서와 x/y를 사용한다. 단위 m, frame은 map. 예제는 최종 평가 경로가 아니다.
 - 남은 checkpoint를 `shortestPathVia`로 통과한다. ego lanelet은 heading·이전 route·위치로 결정한다.
-- 바로 다음 lanelet을 목표로 삼으며 옆 차선도 정상 목표. 그 안의 도달 가능한 pose를 local goal로 정한다.
-- primitive마다 `min(target_speed, cell.speed_cap, static_lane_speed_limit)`과 가감속 한계로 도착시간 적분. 탐색 key는 시간·속도 차이를 구분한다.
-- ego 전체 box의 swept footprint와 시간 구간을 대조한다. snapshot 이후 계산/전송 지연도 반영한다. 6초 범위 밖을 free로 보지 않는다.
-- 경로·탐색 트리 생성, 비용 계산, primitive 충돌 검사, Cell R-tree 조회는 모두 `map`에서 수행한다. 발행 직전에만 입력 snapshot 시각 `t0`의 TF 역변환으로 완성된 경로와 탐색 트리를 `base_link`에 옮겨 `/local_path`, `/search_tree`로 발행한다. 인덱스·부모 관계는 바꾸지 않는다. SearchTree는 변환 후 x/y/yaw만 담는 2D 표현이다.
+- `/global_path`에 선택된 lanelet의 기존 `centerline3d()`를 순서대로 이어 RDDF로 사용한다.
+- ego를 활성 RDDF에 투영하고 앞 50m를 0.5m 간격으로 잘라 `/local_path`와 한 개 체인의 `/search_tree`로 발행한다.
+- 차선 변경 허용 시 다음 lateral lanelet의 centerline을 활성 RDDF로 바꾼다. 두 평행 중심선을 대각선으로 잇는 별도 궤적은 생성하지 않는다.
+- 좌표와 yaw 계산은 `map`에서 수행하고, 발행 직전에 입력 snapshot 시각 `t0`의 ego pose로 `base_link`에 옮긴다.
 - Path와 모든 pose Header는 `frame_id=base_link`, `stamp=t0`다. Control은 t0의 TF로 경로를 map에 변환해 map Ego 상태와 함께 사용한다. 현재 시각의 TF로 대체하지 않는다.
-- Path는 기하 경로다. Controller 속도가 내부 계획과 달라질 수 있어 도착시간 창·10Hz 재계획을 사용하고 허용 추종 오차 초과 시 정지한다. Path+Float32만으로 엄밀한 timed trajectory 실행은 보장하지 않는다.
-- 중심 선호는 soft cost, 충돌·금지 실선 횡단은 hard constraint. FOLLOW/CHANGE/SETTLE 상세는 Planner 세션에서 확정한다.
-- 경로 없음은 빈 Path. 과거 경로를 새 stamp로 재포장하지 않는다. Controller는 빈/만료 경로에서 정지한다.
+- routing, centerline, projection 실패나 목적지 도달 시 원점 pose 하나인 명시적 정지 Path를 발행한다.
+- 이 구조의 Planner는 `/dynamic_status`를 기다리지 않으며 동적 객체 충돌 회피나 차선 변경 안전 간격을 판단하지 않는다.
 
 #### 글로벌 경로 계산과 표시
 
@@ -474,10 +472,10 @@ Python은 hdmap_init에서 연결한 previous를 조회한다. setPrevious는 Py
 | `/ego_pose` | `interfaces/msg/EgoPose` | `map` | Bridge → Tracker, TF | Header, XYZ, heading/pitch/roll |
 | `/objects` | `interfaces/msg/Objects` | `map` | Bridge → Tracker | Header, length, 고정 길이 id/x/y/z/heading/speed/size_x/size_y/size_z 배열(각 30개) |
 | `/traffic_light` | `interfaces/msg/TrafficLight` | 해당 없음; frame_id 빈 문자열 | Bridge → Tracker | Header, raw controller ID/state 하나 |
-| `/dynamic_status` | `interfaces/msg/DynamicStatus` | `map` | Tracker → Planner/Annotator, Visualizer | Header, 모든 cell 상태; Ego 없음 |
+| `/dynamic_status` | `interfaces/msg/DynamicStatus` | `map` | Tracker → Annotator, Visualizer | Header, 모든 cell 상태; Ego 없음 |
 | `/ego_status` | `interfaces/msg/EgoStatus` | `map` | Tracker → Planner/Annotator/Control, Visualizer | Header, x/y/z/heading/pitch/roll/speed |
 | `/local_path` | `nav_msgs/msg/Path` | `base_link`; 각 pose도 동일 | Planner → Control, RViz Path | snapshot stamp t0, rear-axle poses |
-| `/search_tree` | `interfaces/msg/SearchTree` | `base_link`; snapshot t0 | Planner → Visualizer | x/y(m), yaw(rad), parent_index; 루트 부모=-1, final_node_index=-1이면 최종 노드 없음 |
+| `/search_tree` | `interfaces/msg/SearchTree` | `base_link`; snapshot t0 | Planner → Visualizer | 선택된 RDDF를 나타내는 단일 체인; x/y(m), yaw(rad), parent_index |
 | `/global_path` | `std_msgs/msg/Int64MultiArray` | `map`의 ID 참조; Header 없음 | Planner → Visualizer | shortestPathVia 결과 lanelet ID 순서; 빈 리스트=유효 경로 없음 |
 | `/speed_limit` | `std_msgs/msg/Float32` | 해당 없음; 스칼라, Header 없음 | Annotator → Control | 현재 cell의 cap m/s |
 | `/ctrl_cmd` | `interfaces/msg/ControlCommand` | `base_link` 차량 기준; fixed frame 아님 | Control → Bridge | 생성 Header, steering, target_accel, turn_signal |

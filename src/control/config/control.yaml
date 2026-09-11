@@ -15,7 +15,9 @@ mpc_control:
         capture_pose_tolerance_s: 0.10
         respawn_jump_m: 5.0
         maximum_height_difference_m: 2.0
-        maximum_projection_distance_m: 2.0
+        # The RDDF planner switches directly to an adjacent lane centerline.
+        # A normal lane change can therefore begin about one lane width away.
+        maximum_projection_distance_m: 5.0
         configured_cruise_speed_mps: 100.0
         speed_limit_margin_mps: 0.5
         comfortable_deceleration_mps2: 2.0

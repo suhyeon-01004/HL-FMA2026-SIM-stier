@@ -2,7 +2,7 @@
 <package format="3">
   <name>path_planner</name>
   <version>0.1.0</version>
-  <description>Lanelet global routing and time-aware Hybrid A* local planning</description>
+  <description>Lanelet global routing and centerline RDDF local path slicing</description>
   <maintainer email="ppong030206@gmail.com">stier</maintainer>
   <license>Proprietary</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
