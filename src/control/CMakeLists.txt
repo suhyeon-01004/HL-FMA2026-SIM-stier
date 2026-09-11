@@ -6,23 +6,32 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
+find_package(Eigen3 REQUIRED)
 find_package(interfaces REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 
-add_library(control_core src/controller_core.cpp)
+file(GLOB QPOASES_SOURCES vendor/qpoases/src/*.cpp)
+add_library(control_qpoases STATIC ${QPOASES_SOURCES})
+target_compile_definitions(control_qpoases PRIVATE __NO_COPYRIGHT__)
+target_compile_options(control_qpoases PRIVATE -w)
+target_include_directories(control_qpoases SYSTEM PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/vendor/qpoases/include>)
+
+add_library(control_core src/controller_core.cpp src/autoware_mpc.cpp)
 target_compile_features(control_core PUBLIC cxx_std_17)
 target_include_directories(control_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
+target_link_libraries(control_core PUBLIC Eigen3::Eigen control_qpoases)
 
 add_executable(mpc_control_node src/mpc_control_node.cpp)
 target_compile_features(mpc_control_node PUBLIC cxx_std_17)
 target_link_libraries(mpc_control_node control_core)
 ament_target_dependencies(mpc_control_node interfaces nav_msgs rclcpp std_msgs)
 
-install(TARGETS control_core mpc_control_node
+install(TARGETS control_qpoases control_core mpc_control_node
     ARCHIVE DESTINATION lib
     LIBRARY DESTINATION lib
     RUNTIME DESTINATION lib/${PROJECT_NAME})

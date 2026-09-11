@@ -18,6 +18,7 @@
 #include <std_msgs/msg/string.hpp>
 
 #include "control/controller_core.hpp"
+#include "control/autoware_mpc.hpp"
 
 namespace control {
 namespace {
@@ -50,7 +51,7 @@ public:
     MpcControlNode() : Node("mpc_control") {
         loadParameters();
         reference_builder_ = std::make_unique<ReferenceBuilder>(reference_config_);
-        lateral_mpc_ = std::make_unique<LateralMpc>(mpc_config_);
+        lateral_mpc_ = std::make_unique<AutowareMpc>(autoware_mpc_config_);
         longitudinal_ = std::make_unique<LongitudinalController>(longitudinal_config_);
         output_enabled_ = enable_output_ && calibration_verified_;
         if (enable_output_ && !calibration_verified_) {
@@ -149,6 +150,51 @@ private:
             "solver_convergence_tolerance", 0.0001);
         mpc_config_.maximum_solve_time_ms = declare_parameter(
             "solver_maximum_time_ms", 20.0);
+        autoware_mpc_config_.wheelbase_m = mpc_config_.wheelbase_m;
+        autoware_mpc_config_.maximum_steering_rad =
+            mpc_config_.maximum_steering_rad;
+        autoware_mpc_config_.maximum_steering_rate_radps =
+            mpc_config_.maximum_steering_rate_radps;
+        autoware_mpc_config_.control_period_s = mpc_config_.dt_seconds;
+        autoware_mpc_config_.prediction_period_s = declare_parameter(
+            "autoware_prediction_period_s", 0.1);
+        autoware_mpc_config_.prediction_horizon = declare_parameter(
+            "autoware_prediction_horizon", 45);
+        autoware_mpc_config_.steering_time_constant_s = declare_parameter(
+            "autoware_steering_time_constant_s", 0.05);
+        autoware_mpc_config_.steering_gain = declare_parameter(
+            "autoware_steering_gain", 1.0);
+        autoware_mpc_config_.delay_compensation_s = declare_parameter(
+            "autoware_delay_compensation_s", 0.15);
+        autoware_mpc_config_.weight_lateral_error = declare_parameter(
+            "autoware_weight_lateral_error", 10.0);
+        autoware_mpc_config_.weight_heading_error = declare_parameter(
+            "autoware_weight_heading_error", 3.0);
+        autoware_mpc_config_.weight_heading_error_squared_velocity =
+            declare_parameter("autoware_weight_heading_error_squared_velocity", 0.3);
+        autoware_mpc_config_.weight_steering_input = declare_parameter(
+            "autoware_weight_steering_input", 1.0);
+        autoware_mpc_config_.weight_steering_input_squared_velocity =
+            declare_parameter("autoware_weight_steering_input_squared_velocity", 1.0);
+        autoware_mpc_config_.weight_lateral_jerk = declare_parameter(
+            "autoware_weight_lateral_jerk", 1.0);
+        autoware_mpc_config_.weight_terminal_lateral_error = declare_parameter(
+            "autoware_weight_terminal_lateral_error", 10.0);
+        autoware_mpc_config_.weight_terminal_heading_error = declare_parameter(
+            "autoware_weight_terminal_heading_error", 0.1);
+        autoware_mpc_config_.straight_lateral_weight_scale = declare_parameter(
+            "autoware_straight_lateral_weight_scale", 0.2);
+        autoware_mpc_config_.curve_steering_weight_scale = declare_parameter(
+            "autoware_curve_steering_weight_scale", 0.25);
+        autoware_mpc_config_.curvature_weight_low = declare_parameter(
+            "autoware_curvature_weight_low", 0.005);
+        autoware_mpc_config_.curvature_weight_high = declare_parameter(
+            "autoware_curvature_weight_high", 0.03);
+        autoware_mpc_config_.first_steering_change_weight = declare_parameter(
+            "autoware_first_steering_change_weight", 2.0);
+        autoware_mpc_config_.qpoases_max_iterations = declare_parameter(
+            "autoware_qpoases_max_iterations",
+            static_cast<int>(mpc_config_.maximum_iterations));
         longitudinal_config_.kp = declare_parameter("longitudinal_kp", 1.0);
         longitudinal_config_.ki = declare_parameter("longitudinal_ki", 0.1);
         longitudinal_config_.kd = declare_parameter("longitudinal_kd", 0.0);
@@ -301,6 +347,7 @@ private:
         have_speed_limit_ = false;
         longitudinal_->reset();
         reference_builder_->reset();
+        lateral_mpc_->reset();
         have_path_ = false;
         require_new_path_ = true;
         overspeed_override_ = false;
@@ -346,6 +393,7 @@ private:
         std_msgs::msg::String status;
         std::ostringstream stream;
         stream << "state=" << (finite ? state : "STOP_NONFINITE_COMMAND")
+               << " controller=autoware_ai_mpc solver=qpoases_hotstart"
                << " solver_success=" << (finite && solver_success)
                << " solve_ms=" << solve_time_ms
                << " output_enabled=" << output_enabled_
@@ -397,9 +445,13 @@ private:
             publishStop("STOP_PATH_HEIGHT_MISMATCH");
             return;
         }
+        const std::size_t curvature_steps = static_cast<std::size_t>(
+            std::ceil(autoware_mpc_config_.prediction_horizon *
+                      autoware_mpc_config_.prediction_period_s /
+                      mpc_config_.dt_seconds)) + 4U;
         const PreparedReference reference = reference_builder_->prepare(
             path_, ego_pose_, speed_mps_, mpc_config_.dt_seconds,
-            mpc_config_.horizon_steps);
+            curvature_steps);
         if (!reference.valid) {
             publishStop("STOP_INVALID_PATH:" + reference.error);
             return;
@@ -413,12 +465,10 @@ private:
                 ? (speed_mps_ < 0.1 ? "HOLD" : "STOP_REQUESTED") : "STOP_SHORT_PATH", immediate);
             return;
         }
-        const bool warm_start_valid = !warm_start_.empty() &&
-                                      path_stamp_seconds_ >= last_solved_stamp_seconds_;
-        const MpcResult lateral = lateral_mpc_->solve(
+        const AutowareMpcResult lateral = lateral_mpc_->solve(
             reference.lateral_error_m, reference.heading_error_rad, speed_mps_,
-            reference.curvature, previous_steering_rad_,
-            warm_start_valid ? &warm_start_ : nullptr);
+            reference.curvature, mpc_config_.dt_seconds,
+            previous_steering_rad_);
         if (!lateral.success) {
             publishStop("STOP_MPC_FAILURE:" + lateral.reason);
             return;
@@ -457,13 +507,6 @@ private:
             acceleration = -longitudinal_config_.maximum_deceleration_mps2;
         }
 
-        warm_start_ = lateral.solution;
-        if (warm_start_.size() > 1) {
-            std::rotate(warm_start_.begin(), warm_start_.begin() + 1,
-                        warm_start_.end());
-            warm_start_.back() = warm_start_[warm_start_.size() - 2];
-        }
-        last_solved_stamp_seconds_ = path_stamp_seconds_;
         publishCommand(lateral.steering_rad, acceleration,
                        speed.short_path_limited ? "ACTIVE_SHORT_PATH" : "ACTIVE",
                        true, lateral.solve_time_ms);
@@ -489,10 +532,11 @@ private:
     double overspeed_release_tolerance_mps_{0.1};
     ReferenceConfig reference_config_;
     MpcConfig mpc_config_;
+    AutowareMpcConfig autoware_mpc_config_;
     SpeedPolicyConfig speed_policy_config_;
     LongitudinalConfig longitudinal_config_;
     std::unique_ptr<ReferenceBuilder> reference_builder_;
-    std::unique_ptr<LateralMpc> lateral_mpc_;
+    std::unique_ptr<AutowareMpc> lateral_mpc_;
     std::unique_ptr<LongitudinalController> longitudinal_;
     rclcpp::Subscription<interfaces::msg::EgoStatus>::SharedPtr ego_subscription_;
     rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr path_subscription_;

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "control/controller_core.hpp"
+#include "control/autoware_mpc.hpp"
 
 namespace {
 
@@ -159,6 +160,21 @@ void testSpeedPolicyAndLongitudinalUnits() {
     assert(previous > 0.0);
 }
 
+void testAutowareMpcIoniq6RightTurn() {
+    control::AutowareMpcConfig config;
+    config.wheelbase_m = 2.944;
+    config.maximum_steering_rad = 0.48;
+    config.prediction_horizon = 30;
+    control::AutowareMpc mpc(config);
+    const auto right = mpc.solve(0.0, 0.0, 3.0,
+                                 std::vector<double>(80, -1.0 / 12.0),
+                                 0.05, 0.0);
+    assert(right.success);
+    assert(right.steering_rad < 0.0);
+    assert(right.steering_rad >= -config.maximum_steering_rad);
+    assert(right.solve_time_ms < 50.0);
+}
+
 }  // namespace
 
 int main() {
@@ -168,6 +184,7 @@ int main() {
     testCapturePoseCompensationAndYawWrap();
     testCurveAndMpcDirection();
     testSpeedPolicyAndLongitudinalUnits();
+    testAutowareMpcIoniq6RightTurn();
     std::cout << "control_core_test: all checks passed\n";
     return 0;
 }
